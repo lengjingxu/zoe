@@ -109,12 +109,14 @@ test('a chat-image model returns the image embedded in the message', async () =>
   }
 });
 
-test('a reference request the gateway never answers rebuilds the room and says so', async () => {
+test('a failed reference request stops without switching to prompt-only generation', async () => {
   const original = global.fetch;
   const seen = [];
   global.fetch = async (url) => {
     seen.push(String(url));
-    if (String(url).endsWith('/images/edits')) throw new Error('the gateway never answered');
+    if (String(url).endsWith('/images/edits')) {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+    }
     return { ok: true, text: async () => JSON.stringify({ data: [{ b64_json: TINY_JPEG }] }) };
   };
   try {
@@ -123,11 +125,8 @@ test('a reference request the gateway never answers rebuilds the room and says s
       models: { priority: ['m'] },
       providers: [{ id: 'proxy', api_key_env: 'ZOE_TEST_KEY', base_url: 'http://localhost:1234/v1', models: ['m'] }]
     };
-    const drawn = await draw(cfg, { prompt: 'test picture', ref: tiny });
-    assert.equal(drawn.model, 'm', 'the same model drew it');
-    assert.equal(drawn.ref, null, 'there is no reference, because the room was rebuilt');
-    assert.match(drawn.refFailed, /never answered/, 'the run is told the reference request failed');
-    assert.ok(seen.some((u) => u.endsWith('/images/generations')), 'the picture came from the prompt alone');
+    await assert.rejects(draw(cfg, { prompt: 'test picture', ref: tiny }), /images\/edits request failed: fetch failed ECONNREFUSED connect ECONNREFUSED/);
+    assert.deepEqual(seen, ['http://localhost:1234/v1/images/edits']);
   } finally {
     global.fetch = original;
   }
