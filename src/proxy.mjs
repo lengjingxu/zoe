@@ -63,12 +63,17 @@ export function endpoint(cfg, idOrSpec) {
 }
 
 async function send(url, key, body, form) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: form ? { authorization: 'Bearer ' + key } : { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
-    body: form || JSON.stringify(body),
-    signal: AbortSignal.timeout(TIMEOUT)
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: form ? { authorization: 'Bearer ' + key } : { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+      body: form || JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT)
+    });
+  } catch (err) {
+    throw requestError(url, err);
+  }
   const text = await res.text();
   if (!res.ok) throw new Error(url + ' said HTTP ' + res.status + ': ' + text.slice(0, 240));
   try {
@@ -79,7 +84,12 @@ async function send(url, key, body, form) {
 }
 
 async function get(url, key) {
-  const res = await fetch(url, { headers: { authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(TIMEOUT) });
+  let res;
+  try {
+    res = await fetch(url, { headers: { authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(TIMEOUT) });
+  } catch (err) {
+    throw requestError(url, err);
+  }
   const text = await res.text();
   if (!res.ok) throw new Error(url + ' said HTTP ' + res.status + ': ' + text.slice(0, 240));
   return JSON.parse(text);
@@ -102,23 +112,14 @@ export async function draw(cfg, { prompt, ref, size }) {
   }
   if (!fs.existsSync(ref)) throw new Error('no picture at ' + ref + ' to draw from');
 
-  try {
-    const form = new FormData();
-    form.set('model', id);
-    form.set('prompt', prompt);
-    form.set('size', shape);
-    form.set('n', '1');
-    form.set('image', new Blob([fs.readFileSync(ref)], { type: 'image/jpeg' }), path.basename(ref));
-    const out = await send(base + '/images/edits', key, null, form);
-    return { buffer: await bytes(out, base, key), model: id, ref };
-  } catch (err) {
-    // The gateway refused or never answered the request that carried the previous
-    // picture. The room is rebuilt from the prompt alone on the same model and the
-    // same proxy, and the caller is told, so a rebuild is never passed off as the
-    // reset that was due.
-    const out = await send(base + '/images/generations', key, { model: id, prompt, size: shape, n: 1, quality: 'high', output_format: 'jpg' });
-    return { buffer: await bytes(out, base, key), model: id, ref: null, refFailed: err.message };
-  }
+  const form = new FormData();
+  form.set('model', id);
+  form.set('prompt', prompt);
+  form.set('size', shape);
+  form.set('n', '1');
+  form.set('image', new Blob([fs.readFileSync(ref)], { type: 'image/jpeg' }), path.basename(ref));
+  const out = await send(base + '/images/edits', key, null, form);
+  return { buffer: await bytes(out, base, key), model: id, ref };
 }
 
 // Some image models are served through chat completions and return their picture in
@@ -244,7 +245,19 @@ async function bytes(out, base, key) {
 }
 
 async function download(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT) });
+  let res;
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT) });
+  } catch (err) {
+    throw requestError(url, err);
+  }
   if (!res.ok) throw new Error('cannot fetch ' + url + ': HTTP ' + res.status);
   return Buffer.from(await res.arrayBuffer());
+}
+
+function requestError(url, err) {
+  const detail = [err.message, err.cause?.code, err.cause?.message]
+    .filter((part, index, all) => part && all.indexOf(part) === index)
+    .join(' ');
+  return new Error(url + ' request failed: ' + detail, { cause: err });
 }
